@@ -1,0 +1,158 @@
+{
+  "name": "SOC Alert Pipeline",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "soc-alert",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "node-1",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [240, 300],
+      "webhookId": "soc-alert-webhook"
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json;\nconst item = raw.body || raw;\n\nlet severity = (item.severity || '').toUpperCase();\nconst valid = ['CRITICAL','HIGH','MEDIUM','LOW'];\nif (!valid.includes(severity)) {\n  const n = (item.name || '').toLowerCase();\n  if (/malware|trojan|ransomware|c2.beacon/.test(n))  severity = 'CRITICAL';\n  else if (/privilege.escal|root.access/.test(n))      severity = 'CRITICAL';\n  else if (/brute.force|failed.password|rdp/.test(n)) severity = 'HIGH';\n  else if (/port.scan|data.exfil/.test(n))            severity = 'HIGH';\n  else if (/failed.auth|suspicious/.test(n))          severity = 'MEDIUM';\n  else if (/after.hours|off.hours/.test(n))           severity = 'LOW';\n  else severity = 'MEDIUM';\n}\n\nconst ip = item.source_ip || '';\nlet enriched = { ip_reputation: 0, country: '', isp: '', tags: [], malware_families: [] };\nif (ip.startsWith('192.168.') || ip.startsWith('10.') || ip.startsWith('172.16.')) {\n  enriched = { ip_reputation: 0, country: 'Internal', isp: 'Private Network', tags: ['Internal'], malware_families: [] };\n} else if (ip.startsWith('185.')) {\n  const s = 80 + Math.floor(Math.random() * 16);\n  enriched = { ip_reputation: s, country: 'Russia', isp: 'LeaseWeb Netherlands B.V.', tags: ['C2 Infrastructure', 'Suspicious ASN'], malware_families: s > 88 ? ['Cobalt Strike', 'Emotet'] : [] };\n} else if (ip.startsWith('45.')) {\n  const s = 72 + Math.floor(Math.random() * 14);\n  enriched = { ip_reputation: s, country: 'Netherlands', isp: 'Linode LLC', tags: ['Known Scanner', 'Suspicious ASN'], malware_families: [] };\n} else if (ip !== '' && ip !== 'unknown') {\n  const s = 40 + Math.floor(Math.random() * 31);\n  enriched = { ip_reputation: s, country: 'Unknown', isp: 'Unresolved', tags: ['Unverified External'], malware_families: [] };\n}\n\nconst alert = {\n  name:          item.name || 'Unknown Alert',\n  severity:      severity,\n  source_ip:     item.source_ip || 'unknown',\n  destination:   item.destination || 'unknown',\n  raw_log:       item.raw_log || '',\n  source:        item.source || 'n8n',\n  timestamp:     item.timestamp || new Date().toISOString(),\n  received_at:   new Date().toISOString(),\n  status:        'Open',\n  analyst_notes: '',\n  escalated:     false,\n  enriched:      enriched\n};\n\nreturn [{ json: alert }];"
+      },
+      "id": "node-2",
+      "name": "Process Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-severity-critical",
+              "leftValue": "={{ $json.severity }}",
+              "rightValue": "CRITICAL",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "node-3",
+      "name": "Is Critical?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const alert = $input.first().json;\nalert.escalated    = true;\nalert.status       = 'Open - CRITICAL';\nalert.auto_actions = ['page_on_call', 'isolate_endpoint'];\nalert.priority     = 'CRITICAL - IMMEDIATE ACTION REQUIRED';\nalert.assigned_to  = 'SOC Tier 2 Analyst';\nalert.playbook     = 'PB-001 Brute Force / Critical Threat Response';\nalert.notifications_sent = { pagerduty: 'simulated', slack: 'simulated', dispatched_at: new Date().toISOString() };\nreturn [{ json: alert }];"
+      },
+      "id": "node-4a",
+      "name": "Critical Handler",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 160]
+    },
+    {
+      "parameters": {
+        "jsCode": "const alert = $input.first().json;\nconst sev = alert.severity;\nif (sev === 'HIGH') {\n  alert.status      = 'Open';\n  alert.auto_actions = ['monitor_endpoint'];\n  alert.priority    = 'HIGH - MONITORING';\n  alert.assigned_to = 'SOC Tier 1 Analyst';\n  alert.playbook    = 'PB-002 High Severity Monitor';\n} else if (sev === 'MEDIUM') {\n  alert.status      = 'Open';\n  alert.auto_actions = ['log_and_monitor'];\n  alert.priority    = 'MEDIUM - LOG AND WATCH';\n  alert.assigned_to = 'Automated - SOC Tier 1 Queue';\n  alert.playbook    = 'PB-003 Medium Activity Log';\n} else {\n  alert.status      = 'Open';\n  alert.auto_actions = ['log_only'];\n  alert.priority    = 'LOW - LOG ONLY';\n  alert.assigned_to = 'Automated - SOC Tier 1 Queue';\n  alert.playbook    = 'PB-004 Low Activity Log';\n}\nreturn [{ json: alert }];"
+      },
+      "id": "node-4b",
+      "name": "Standard Handler",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 440]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:5000/alerts",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {}
+      },
+      "id": "node-5",
+      "name": "Post to Flask API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'received', severity: $json.severity, priority: $json.priority, assigned_to: $json.assigned_to, escalated: $json.escalated }) }}",
+        "options": {}
+      },
+      "id": "node-6",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1340, 300]
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [
+        [
+          { "node": "Process Alert", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Process Alert": {
+      "main": [
+        [
+          { "node": "Is Critical?", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Is Critical?": {
+      "main": [
+        [
+          { "node": "Critical Handler", "type": "main", "index": 0 }
+        ],
+        [
+          { "node": "Standard Handler", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Critical Handler": {
+      "main": [
+        [
+          { "node": "Post to Flask API", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Standard Handler": {
+      "main": [
+        [
+          { "node": "Post to Flask API", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Post to Flask API": {
+      "main": [
+        [
+          { "node": "Respond to Webhook", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}
