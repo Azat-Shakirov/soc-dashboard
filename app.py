@@ -78,7 +78,15 @@ def load_alerts():
             "raw_log": seed["raw_log"],
             "status": seed["status"],
             "source": seed["source"],
+            "enriched": {
+                "ip_reputation": 0,
+                "country": "",
+                "isp": "",
+                "tags": [],
+                "malware_families": [],
+            },
             "analyst_notes": "",
+            "escalated": seed["severity"] == "CRITICAL",
             "created_at": ts,
             "updated_at": ts,
         }
@@ -145,10 +153,24 @@ def create_alert():
         "raw_log": data.get("raw_log", ""),
         "status": data.get("status", "Open"),
         "source": data.get("source", "manual"),
+        "enriched": data.get("enriched", {
+            "ip_reputation": 0,
+            "country": "",
+            "isp": "",
+            "tags": [],
+            "malware_families": [],
+        }),
         "analyst_notes": data.get("analyst_notes", ""),
+        "escalated": data.get("escalated", False),
         "created_at": ts,
         "updated_at": ts,
     }
+
+    # Don't duplicate the ID if it was auto-generated but already provided
+    if data.get("id") and any(a["id"] == data["id"] for a in alerts):
+        alert_counter -= 1
+        alert["id"] = f"ALT-{alert_counter + 1:04d}"
+        alert_counter += 1
 
     alerts.append(alert)
     save_alerts()
@@ -158,6 +180,28 @@ def create_alert():
              alert["source_ip"], alert["destination"], alert["source"])
 
     return jsonify(alert), 201
+
+
+@app.route("/alerts/<alert_id>", methods=["PUT"])
+def update_alert(alert_id):
+    data = request.get_json(silent=True)
+    if not data:
+        return jsonify({"error": "Request body must be JSON"}), 400
+
+    alert = next((a for a in alerts if a["id"] == alert_id), None)
+    if not alert:
+        return jsonify({"error": f"Alert {alert_id} not found"}), 404
+
+    updatable = ["status", "analyst_notes", "escalated", "enriched", "severity"]
+    for field in updatable:
+        if field in data:
+            alert[field] = data[field]
+
+    alert["updated_at"] = now_iso()
+    save_alerts()
+
+    log.info("UPDATED %s — %s", alert_id, {k: data[k] for k in updatable if k in data})
+    return jsonify(alert)
 
 
 # ── Main ─────────────────────────────────────────────────────────────────────
